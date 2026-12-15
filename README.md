@@ -4,19 +4,36 @@ Monitoraggio distribuito di servizi web. Più nodi (di norma 3) controllano gli 
 un'azione (di default lo switch di un Failover IP Hetzner) parte solo se il disservizio è
 confermato dalla maggioranza dei nodi raggiungibili.
 
-- Go, una sola dipendenza esterna: [bbolt](https://github.com/etcd-io/bbolt) (db `db/db.db`).
-- Web UI integrata nel binario, aggiornamenti live via websocket (implementazione minima interna).
-- Binario statico (`CGO_ENABLED=0`): gira identico su Alpine e Debian.
+Un unico eseguibile Go (switch Hetzner, web UI, installazione del servizio inclusi), con una sola
+dipendenza esterna ([bbolt](https://github.com/etcd-io/bbolt)). Binario statico: identico su Alpine e Debian.
 
-## Struttura in `/opt/onoda` (creata all'avvio se assente)
+## Installazione
+
+```sh
+go mod tidy
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o onoda .
+
+# primo nodo (genera il cluster_token e lo stampa)
+sudo ./onoda -install -public-url https://nodo1.example.com:65045
+# altri nodi, con lo stesso token
+sudo ./onoda -install -public-url https://nodo2.example.com:65045 -token <cluster_token>
+```
+
+`-install` copia l'eseguibile in `/opt/onoda`, crea la struttura, scrive il servizio (OpenRC su
+Alpine, systemd su Debian) e la configurazione di logrotate, installa `curl` se manca (serve allo
+script di alert), abilita il servizio al boot e lo avvia. Rieseguito, aggiorna binario e servizio.
+Poi, dalla UI di ogni nodo aggiuntivo: **Join** con l'URL API del primo nodo.
+
+Al primo avvio, se assente, viene creata la struttura predefinita:
 
 ```
-onoda           binario
-onoda.json      configurazione (creata con i default al primo avvio)
-ui-credentials.txt  credenziali della web UI generate al primo avvio (da eliminare dopo averle annotate)
-db/db.db        database bbolt
-actions/        script eseguibili per azioni e remind
-logs/onoda.log  log
+/opt/onoda/onoda                   eseguibile
+/opt/onoda/onoda.json              configurazione locale del nodo
+/opt/onoda/ui-credentials.txt      credenziali web UI generate (da eliminare dopo averle annotate)
+/opt/onoda/db/db.db                database bbolt
+/opt/onoda/actions/alert.sh        script di alert Telegram (generato dalla UI)
+/opt/onoda/actions/example.sh.txt  esempio di script personalizzato
+/opt/onoda/logs/onoda.log
 ```
 
 ## Porte
@@ -26,86 +43,90 @@ logs/onoda.log  log
 | API peer | `:65045` (`api_listen`) | comunicazione tra nodi, da esporre agli altri peer |
 | web UI | `127.0.0.1:65046` (`ui_listen`) | solo locale: `ssh -L 65046:127.0.0.1:65046 nodo` |
 
-## Identità dei nodi
+## Configurazione
 
-Il MAC address serve solo a identificare univocamente il nodo. All'avvio il nodo legge la tabella
-`peers` e cerca un `peers_id` uguale al MAC (senza separatori, minuscolo) di una delle sue NIC. Se
-non lo trova si registra con il MAC della NIC di uscita e con l'URL API indicato in `public_url`
-(obbligatorio in questo caso). L'IP del nodo non viene memorizzato: conta solo l'URL configurato.
+**Locale** (`onoda.json`, per nodo): `api_listen`, `ui_listen`, `public_url` (URL API del nodo,
+obbligatorio alla prima registrazione), `cluster_token` (identico su tutti i nodi), `tls_cert`,
+`tls_key`, `tls_skip_verify`, `oauth` (opzionale: login Google Workspace al posto di quello locale).
+
+**Di cluster** (tabella `options` del db, modificabile dalla UI): intervallo di check, timeout,
+`down_after_s`, `retry_after_s`, `remind_interval_s`, `sync_interval_s`, `retention_days`,
+`web_probes`, `robot_url`, chat id e token Telegram. **Ogni salvataggio invia l'intera
+configurazione (opzioni, peer, monitor) a tutti i peer**, che la salvano nel proprio db; la UI
+mostra l'esito per ogni peer.
+
+## Sincronizzazione del db
+
+- Ogni modifica (configurazione, down, eventi) viene inviata subito ai peer (`POST /api/v1/sync`).
+- Ogni `sync_interval_s` ogni nodo scarica il db degli altri e lo fonde (`GET /api/v1/dump`).
+- Il pulsante **Sync ora** invia l'intero db a tutti i peer e lo riscarica da ciascuno.
+
+Fusione: `options`, `peers`, `monitors` last-writer-wins sul campo `updated` (cancellazioni come
+tombstone); `downs` ed `events` in sola aggiunta. Il bucket `settings` (credenziali UI, chiave di
+sessione) è locale e non viene replicato.
 
 ## Tabelle
 
-| bucket     | chiave                         | contenuto |
-|------------|--------------------------------|-----------|
-| `peers`    | `peers_id`                     | url (endpoint API), name |
-| `monitors` | `monitors_id`                  | url, failoverip, masterip, slaveip, fail, peers_id, action, credenziali Robot, remind |
-| `downs`    | `monitors_id\|peers_id\|dt`    | down rilevati (dt in ms); la chiave rende univoca la terna |
-| `events`   | `events_id`                    | esiti di switch e remind |
-| `settings` | chiave                         | **locale, non replicato**: credenziali UI (hash PBKDF2), chiave di sessione |
+| bucket | chiave | contenuto |
+|---|---|---|
+| `options` | `cluster` | parametri di cluster |
+| `peers` | `peers_id` (MAC senza separatori) | url (endpoint API), name |
+| `monitors` | `monitors_id` | url, failoverip, masterip, slaveip, fail, peers_id, action, credenziali Robot, remind |
+| `downs` | `monitors_id\|peers_id\|dt` | down rilevati (dt in ms) |
+| `events` | `events_id` | esiti di switch, failback, remind |
+| `settings` | chiave | locale: credenziali UI (hash PBKDF2), chiave di sessione |
 
-Replica: `peers` e `monitors` last-writer-wins sul campo `updated` (le cancellazioni sono
-tombstone), `downs` ed `events` in sola aggiunta. Ogni modifica viene inviata subito ai peer
-(`POST /api/v1/sync`) e ogni `sync_interval_s` ogni nodo scarica il db degli altri (`GET /api/v1/dump`).
+## Identità dei nodi
+
+Il MAC address serve solo a identificare il nodo: all'avvio onoda cerca nella tabella `peers` un
+`peers_id` uguale al MAC di una delle sue NIC. Se non lo trova si registra con il MAC della NIC di
+uscita e con l'URL di `public_url`. L'IP del nodo non viene memorizzato.
 
 ## Logica di decisione
 
-1. Un nodo dichiara il down di un URL dopo `down_after_s` di errori continuativi, se la sua rete è
-   ok (risponde la maggioranza dei `web_probes`); scrive il down e lo invia ai peer.
+1. Un nodo dichiara il down dopo `down_after_s` di errori continuativi, se la sua rete è ok
+   (risponde la maggioranza dei `web_probes`); scrive il down e lo invia ai peer.
 2. Quorum: deve essere raggiungibile la maggioranza dei peer configurati (incluso sé stesso).
 3. Conferma: il down deve essere riportato dalla maggioranza dei nodi raggiungibili.
 4. Agisce il nodo con il `dt` più basso (a parità, `peers_id` minore), dopo essere risultato leader
-   in due valutazioni consecutive. L'esito va in `events` e ai peer.
-5. Switch riuscito: `fail=true`, `peers_id` = nodo che ha agito. Nessun altro switch finché `fail`
-   non viene azzerato dalla UI. Ogni `remind_interval_s` quel nodo esegue `actions/<remind>`.
+   in due valutazioni consecutive.
+5. Switch riuscito: `fail=true`, `peers_id` = nodo che ha agito, alert Telegram. Finché `fail` è
+   true non si fanno altri switch e ogni `remind_interval_s` quel nodo esegue lo script di remind
+   (default `alert.sh`).
 
-Lo switch Hetzner va solo da master a slave: se l'IP è già sullo slave non si torna indietro, così
-un'eventuale doppia esecuzione è innocua. Prima dello switch si verifica che lo slave risponda.
+Lo switch va solo da master a slave (il failback solo da slave a master): se l'IP è già nella
+posizione voluta non si fa nulla, così una doppia esecuzione è innocua. Prima di ogni switch si
+verifica che il server di destinazione risponda.
 
-Azioni: `hetzner` (default), `none`, `script:<nome>` (eseguibile in `actions/`, riceve le variabili
-`ONODA_*`, vedi `actions/remind.sh.example`).
+**Failback**: il pulsante nella UI, previa conferma, fa eseguire al nodo corrente lo switch del
+failover IP sul master; se riesce azzera `fail` e invia l'alert.
 
-## Configurazione (`onoda.json`)
+## Alert Telegram
 
-| campo | default | note |
-|---|---|---|
-| `api_listen` | `:65045` | API tra peer |
-| `ui_listen` | `127.0.0.1:65046` | web UI |
-| `public_url` | | URL API con cui gli altri nodi raggiungono questo (obbligatorio alla prima registrazione) |
-| `cluster_token` | casuale | **identico su tutti i nodi**: autentica le API tra peer |
-| `tls_cert`, `tls_key` | | consigliato: i dati replicati includono le credenziali Robot |
-| `tls_skip_verify` | `false` | solo per certificati self-signed tra peer |
-| `check_interval_s`, `timeout_s`, `down_after_s` | 10, 5, 60 | |
-| `retry_after_s` | 900 | attesa prima di ritentare un'azione fallita |
-| `remind_interval_s` | 3600 | |
-| `sync_interval_s` | 60 | |
-| `retention_days` | 30 | pulizia di downs/events |
-| `web_probes` | google, cloudflare, microsoft | verifica della rete locale |
-| `oauth` | | opzionale: `client_id`, `client_secret`, `allowed_domain` e/o `allowed_emails`, `redirect_url` |
+Dalla UI (Opzioni) si impostano chat id e token del bot: ogni nodo rigenera
+`actions/alert.sh`, che invia il testo ricevuto come argomento. Il pulsante **Invia test Telegram**
+lo prova dal nodo corrente. L'alert viene inviato a ogni failover, failback (riuscito o no) e remind.
 
-Accesso alla UI: di default utente e password generati al primo avvio (hash nel db, in chiaro solo
-in `ui-credentials.txt`). Per rigenerarli, a servizio fermo: `onoda -dir /opt/onoda -reset-ui-password`.
-Con `oauth` configurato si usa invece il login Google Workspace (redirect URI di default
-`http://localhost:65046/auth/callback`).
+## Azioni
 
-## Compilazione e installazione
+`hetzner` (default), `none`, `script:<nome>`: eseguibile in `actions/`, riceve le variabili
+`ONODA_*` (vedi `actions/example.sh.txt`) con `ONODA_KIND` = `switch` o `failback`.
 
-```sh
-go mod tidy
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o onoda .
-# Alpine (OpenRC) o Debian (systemd); compila da sé se trova Go
-sudo PUBLIC_URL=https://nodo1.example.com:65045 sh install.sh
-sudo PUBLIC_URL=https://nodo2.example.com:65045 CLUSTER_TOKEN=<token del nodo1> sh install.sh
-```
+## Accesso alla web UI
 
-Avvio del cluster: installare il primo nodo, poi gli altri con lo stesso `CLUSTER_TOKEN`; dalla UI
-di ogni nodo aggiuntivo usare **Join** con l'URL API del primo.
-
-Test di più nodi sulla stessa macchina: `onoda -dir /tmp/n1 -id aaaaaaaaaaa1` (l'opzione `-id`
-forza il peers_id e serve solo per i test).
+Utente e password generati al primo avvio (hash nel db, in chiaro solo in `ui-credentials.txt`).
+Per rigenerarli, a servizio fermo: `onoda -reset-ui-password`. Con `oauth` configurato si usa il
+login Google Workspace (redirect URI di default `http://localhost:65046/auth/callback`).
 
 ## API tra peer (Bearer `cluster_token`)
 
 - `GET /api/v1/health` (senza autenticazione)
 - `GET /api/v1/status` stato locale dei monitor
-- `GET /api/v1/dump` intero db
-- `POST /api/v1/sync` dati da fondere (peers, monitors, downs, events)
+- `GET /api/v1/dump` intero db replicabile
+- `POST /api/v1/sync` dati da fondere
+
+Senza `tls_cert`/`tls_key` token, credenziali Robot e token Telegram viaggiano in chiaro.
+
+## Test locale di più nodi
+
+`onoda -dir /tmp/n1 -id aaaaaaaaaaa1` (`-id` forza il peers_id, solo per test).
