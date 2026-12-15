@@ -22,10 +22,11 @@ func (a *App) serveAPI() error {
 	mux.HandleFunc("GET /api/v1/dump", a.peerAuth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.db.Dump()) }))
 	mux.HandleFunc("POST /api/v1/sync", a.peerAuth(a.apiSync))
 
-	srv := &http.Server{Addr: a.cfg.APIListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	a.log.Printf("API peer in ascolto su %s", a.cfg.APIListen)
-	if a.cfg.TLSCert != "" {
-		return srv.ListenAndServeTLS(a.cfg.TLSCert, a.cfg.TLSKey)
+	o := a.opt()
+	srv := &http.Server{Addr: o.APIListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	a.log.Printf("API peer in ascolto su %s", o.APIListen)
+	if o.TLSCert != "" {
+		return srv.ListenAndServeTLS(o.TLSCert, o.TLSKey)
 	}
 	a.log.Printf("ATTENZIONE: TLS non configurato sulle API, token e credenziali Robot viaggiano in chiaro")
 	return srv.ListenAndServe()
@@ -43,7 +44,7 @@ func (a *App) serveUI() error {
 	mux.HandleFunc("POST /ui/api/monitors", a.uiAuth(a.uiPutMonitor))
 	mux.HandleFunc("DELETE /ui/api/monitors/{id}", a.uiAuth(a.uiDeleteMonitor))
 	mux.HandleFunc("POST /ui/api/monitors/{id}/failback", a.uiAuth(a.uiFailback))
-	mux.HandleFunc("GET /ui/api/options", a.uiAuth(a.uiGetOptions))
+	mux.HandleFunc("GET /ui/api/token", a.uiAuth(a.uiGetToken))
 	mux.HandleFunc("POST /ui/api/options", a.uiAuth(a.uiPutOptions))
 	mux.HandleFunc("POST /ui/api/sync", a.uiAuth(a.uiSync))
 	mux.HandleFunc("POST /ui/api/alert/test", a.uiAuth(a.uiTestAlert))
@@ -58,8 +59,8 @@ func (a *App) serveUI() error {
 	mux.HandleFunc("GET /auth/login", a.authLogin)
 	mux.HandleFunc("GET /auth/callback", a.authCallback)
 
-	srv := &http.Server{Addr: a.cfg.UIListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	a.log.Printf("web UI in ascolto su %s", a.cfg.UIListen)
+	srv := &http.Server{Addr: a.opt().UIListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	a.log.Printf("web UI in ascolto su %s", a.opt().UIListen)
 	return srv.ListenAndServe()
 }
 
@@ -77,8 +78,8 @@ func httpError(w http.ResponseWriter, code int, msg string) {
 // --- API peer ---------------------------------------------------------------
 
 func (a *App) peerAuth(h http.HandlerFunc) http.HandlerFunc {
-	want := []byte("Bearer " + a.cfg.ClusterToken)
 	return func(w http.ResponseWriter, r *http.Request) {
+		want := []byte("Bearer " + a.opt().ClusterToken) // letto a ogni richiesta: può cambiare
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
 			httpError(w, http.StatusUnauthorized, "token non valido")
 			return
@@ -148,7 +149,7 @@ func (a *App) uiAuth(h http.HandlerFunc) http.HandlerFunc {
 		if a.sessionUser(r) == "" {
 			if strings.HasPrefix(r.URL.Path, "/ui/api/") || r.URL.Path == "/ws" {
 				httpError(w, http.StatusUnauthorized, "login richiesto")
-			} else if a.cfg.oauthEnabled() {
+			} else if a.opt().oauthEnabled() {
 				http.Redirect(w, r, "/auth/login", http.StatusFound)
 			} else {
 				http.Redirect(w, r, "/login", http.StatusFound)

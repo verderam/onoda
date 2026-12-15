@@ -28,30 +28,30 @@ func unb64(s string) (string, error) {
 }
 
 func (a *App) redirectURL() string {
-	if a.cfg.OAuth.RedirectURL != "" {
-		return a.cfg.OAuth.RedirectURL
+	if u := a.opt().OAuthRedirectURL; u != "" {
+		return u
 	}
-	_, port, _ := net.SplitHostPort(a.cfg.UIListen)
+	_, port, _ := net.SplitHostPort(a.opt().UIListen)
 	return "http://localhost:" + port + "/auth/callback"
 }
 
 func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
-	if !a.cfg.oauthEnabled() {
+	if !a.opt().oauthEnabled() {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
 	state := randomHex(16)
 	http.SetCookie(w, &http.Cookie{Name: "onoda_state", Value: state, Path: "/auth", MaxAge: 600, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	q := url.Values{
-		"client_id":     {a.cfg.OAuth.ClientID},
+		"client_id":     {a.opt().OAuthClientID},
 		"redirect_uri":  {a.redirectURL()},
 		"response_type": {"code"},
 		"scope":         {"openid email"},
 		"state":         {state},
 		"prompt":        {"select_account"},
 	}
-	if a.cfg.OAuth.AllowedDomain != "" {
-		q.Set("hd", a.cfg.OAuth.AllowedDomain)
+	if d := a.opt().OAuthAllowedDomain; d != "" {
+		q.Set("hd", d)
 	}
 	http.Redirect(w, r, googleAuthURL+"?"+q.Encode(), http.StatusFound)
 }
@@ -82,8 +82,8 @@ func (a *App) exchangeCode(code string) (string, error) {
 	c := &http.Client{Timeout: 15 * time.Second}
 	resp, err := c.PostForm(googleTokenURL, url.Values{
 		"code":          {code},
-		"client_id":     {a.cfg.OAuth.ClientID},
-		"client_secret": {a.cfg.OAuth.ClientSecret},
+		"client_id":     {a.opt().OAuthClientID},
+		"client_secret": {a.opt().OAuthClientSecret},
 		"redirect_uri":  {a.redirectURL()},
 		"grant_type":    {"authorization_code"},
 	})
@@ -117,9 +117,9 @@ func (a *App) exchangeCode(code string) (string, error) {
 	if ui.Email == "" || !ui.EmailVerified {
 		return "", fmt.Errorf("email non verificata")
 	}
-	o := a.cfg.OAuth
-	allowed := slices.ContainsFunc(o.AllowedEmails, func(e string) bool { return strings.EqualFold(e, ui.Email) }) ||
-		(o.AllowedDomain != "" && strings.EqualFold(ui.HD, o.AllowedDomain))
+	o := a.opt()
+	allowed := slices.ContainsFunc(o.OAuthAllowedEmails, func(e string) bool { return strings.EqualFold(e, ui.Email) }) ||
+		(o.OAuthAllowedDomain != "" && strings.EqualFold(ui.HD, o.OAuthAllowedDomain))
 	if !allowed {
 		return "", fmt.Errorf("%s non autorizzato", ui.Email)
 	}

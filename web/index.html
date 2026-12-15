@@ -56,28 +56,20 @@ code{font-size:12px}
     <button class="p">Salva peer</button>
   </form>
   <form id="fjoin">
-    <label>Unisci a cluster esistente (URL di un nodo)<input name="url" required size="34"></label>
+    <label>Unisci a cluster esistente (URL API di un nodo)<input name="url" required size="34"></label>
+    <label>cluster_token del cluster<input name="token" type="password" size="34" placeholder="(già impostato)"></label>
     <button class="p">Join</button>
+    <button type="button" onclick="showToken()">Mostra token di questo nodo</button>
   </form>
 </section>
 <section>
-  <h2>Opzioni del cluster <span class="mut" style="font-weight:400">(salvate nel db e inviate a tutti i peer)</span></h2>
-  <form id="fopt">
-    <label>Check (s)<input name="check_interval_s" type="number" min="1"></label>
-    <label>Timeout (s)<input name="timeout_s" type="number" min="1"></label>
-    <label>Down dopo (s)<input name="down_after_s" type="number" min="0"></label>
-    <label>Riprova azione (s)<input name="retry_after_s" type="number" min="0"></label>
-    <label>Remind (s)<input name="remind_interval_s" type="number" min="60"></label>
-    <label>Sync db (s)<input name="sync_interval_s" type="number" min="5"></label>
-    <label>Retention (giorni)<input name="retention_days" type="number" min="1"></label>
-    <label>Robot API<input name="robot_url" size="28"></label>
-    <label>Web probe (uno per riga)<textarea name="web_probes" rows="3" cols="34"></textarea></label>
-    <label>Telegram chat id (CID)<input name="telegram_cid" placeholder="-100123456789"></label>
-    <label>Telegram bot token (TKN)<input name="telegram_token" type="password" placeholder="(invariato)"></label>
-    <button class="p">Salva e invia ai peer</button>
-    <button type="button" onclick="testAlert()">Invia test Telegram</button>
-    <button type="button" onclick="syncNow()">Sync ora</button>
-  </form>
+  <h2>Opzioni <span class="mut" style="font-weight:400">(nel db: valore comune a tutti i nodi, o specifico di questo nodo che prevale; ogni salvataggio viene inviato a tutti i peer)</span></h2>
+  <table><thead><tr><th>Nome</th><th>Valore comune</th><th>Valore di questo nodo</th></tr></thead><tbody id="opts"></tbody></table>
+  <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+    <button class="p" onclick="saveOptions()">Salva e invia ai peer</button>
+    <button onclick="testAlert()">Invia test Telegram</button>
+    <button onclick="syncNow()">Sync ora</button>
+  </div>
   <div id="optres" class="mut" style="margin-top:8px"></div>
 </section>
 <div class="grid2">
@@ -93,7 +85,7 @@ const dt = ms => ms ? new Date(ms).toLocaleString('it-IT') + '.' + String(ms % 1
 const mname = id => (S.monitors.find(m => m.monitors_id === id) || {}).name || id;
 
 function render() {
-  fillOptions(false);
+  renderOptions(false);
   $('self').textContent = `nodo ${S.self_id} · ip uscita ${S.egress_ip}`;
   $('mons').innerHTML = S.monitors.map(m => {
     const l = m.local;
@@ -150,37 +142,57 @@ $('fpeer').onsubmit = async ev => { ev.preventDefault();
 $('fjoin').onsubmit = async ev => { ev.preventDefault();
   try { await api('POST', '/ui/api/join', formData(ev.target)); ev.target.reset(); await load(); } catch (e) { alert(e.message); } };
 
-const numKeys = ['check_interval_s','timeout_s','down_after_s','retry_after_s','remind_interval_s','sync_interval_s','retention_days'];
-let optUpdated = -1;
-function fillOptions(force) {
-  const o = S.options, f = $('fopt');
-  if (!force && (o.updated === optUpdated || f.contains(document.activeElement))) return;
-  optUpdated = o.updated;
-  for (const k of numKeys) f.elements[k].value = o[k];
-  f.robot_url.value = o.robot_url || '';
-  f.web_probes.value = (o.web_probes || []).join('\n');
-  f.telegram_cid.value = o.telegram_cid || '';
-  f.telegram_token.value = '';
-  f.telegram_token.placeholder = o.has_token ? '(invariato)' : '(non impostato)';
+let optSig = '';
+const asText = raw => { const v = JSON.parse(raw ?? 'null'); return v === null ? '' : Array.isArray(v) ? v.join(', ') : String(v); };
+function parseLike(tpl, text) {
+  const t = JSON.parse(tpl ?? '""');
+  if (Array.isArray(t)) return text.split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+  if (typeof t === 'number') return Number(text);
+  if (typeof t === 'boolean') return text.trim() === 'true';
+  return text.trim();
+}
+function renderOptions(force) {
+  const sig = JSON.stringify(S.options);
+  if (!force && (sig === optSig || $('opts').contains(document.activeElement))) return;
+  optSig = sig;
+  $('opts').innerHTML = S.options.map(o => {
+    const type = o.secret ? 'password' : 'text';
+    const ph = o.secret ? (o.is_set ? '(impostato, invariato)' : '(non impostato)') : '';
+    const note = [o.restart ? 'richiede riavvio' : '', o.name === 'cluster_token' ? 'si imposta con Join' : ''].filter(Boolean).join(' · ');
+    const dis = o.name === 'cluster_token' ? 'disabled' : '';
+    return `<tr><td><code>${esc(o.name)}</code>${note ? `<br><span class="mut">${note}</span>` : ''}</td>
+      <td><input data-n="${esc(o.name)}" data-s="common" type="${type}" placeholder="${ph}" value="${esc(o.secret ? '' : asText(o.common))}" size="34" ${dis}></td>
+      <td><input data-n="${esc(o.name)}" data-s="node" type="${type}" placeholder="(usa valore comune)" value="${esc(o.secret || !o.node ? '' : asText(o.node))}" size="26" ${dis}></td></tr>`;
+  }).join('');
 }
 function peerResults(r) {
   const p = Object.entries(r.peers || {});
   return p.length ? p.map(([id, v]) => `${id}: ${v === 'ok' ? '✔' : '✖ ' + v}`).join(' · ') : 'nessun altro peer';
 }
-$('fopt').onsubmit = async ev => { ev.preventDefault();
-  const f = ev.target, o = {};
-  for (const k of numKeys) o[k] = parseInt(f.elements[k].value, 10);
-  o.robot_url = f.robot_url.value.trim();
-  o.web_probes = f.web_probes.value.split('\n').map(s => s.trim()).filter(Boolean);
-  o.telegram_cid = f.telegram_cid.value.trim();
-  o.telegram_token = f.telegram_token.value.trim();
-  try { const r = await api('POST', '/ui/api/options', o); $('optres').textContent = 'Salvato. Invio ai peer: ' + peerResults(r); await load(); fillOptions(true); }
-  catch (e) { alert(e.message); } };
+async function saveOptions() {
+  const common = {}, node = {}, del = [];
+  for (const el of $('opts').querySelectorAll('input:not([disabled])')) {
+    const o = S.options.find(x => x.name === el.dataset.n), v = el.value;
+    if (el.dataset.s === 'common') {
+      if (o.secret ? v !== '' : v !== asText(o.common)) common[o.name] = parseLike(o.common, v);
+    } else if (v === '') { if (o.node && !o.secret) del.push(o.name); }
+    else if (o.secret || v !== asText(o.node)) node[o.name] = parseLike(o.common, v);
+  }
+  try {
+    let msg = [];
+    if (Object.keys(common).length) msg.push('comuni: ' + peerResults(await api('POST', '/ui/api/options', {scope: 'common', values: common})));
+    if (Object.keys(node).length || del.length) msg.push('nodo: ' + peerResults(await api('POST', '/ui/api/options', {scope: 'node', values: node, delete: del})));
+    $('optres').textContent = msg.length ? 'Salvato. Invio ai peer → ' + msg.join(' | ') : 'Nessuna modifica.';
+    await load(); renderOptions(true);
+  } catch (e) { alert(e.message); }
+}
 async function testAlert() {
   try { await api('POST', '/ui/api/alert/test'); $('optres').textContent = 'Messaggio di test inviato.'; } catch (e) { alert(e.message); } }
 async function syncNow() {
   $('optres').textContent = 'Sync in corso…';
   try { const r = await api('POST', '/ui/api/sync'); $('optres').textContent = 'Sync completato: ' + peerResults(r); } catch (e) { alert(e.message); } }
+async function showToken() {
+  try { const r = await api('GET', '/ui/api/token'); prompt('cluster_token di questo nodo (da usare per il Join degli altri nodi):', r.cluster_token); } catch (e) { alert(e.message); } }
 
 async function load() { try { S = await api('GET', '/ui/api/state'); render(); } catch (e) { $('conn').textContent = e.message; } }
 

@@ -28,14 +28,12 @@ type uiStateResp struct {
 	Monitors []uiMonitor `json:"monitors"`
 	Downs    []Down      `json:"downs"`
 	Events   []Event     `json:"events"`
-	Options  uiOptions   `json:"options"`
+	Options  []uiOptRow  `json:"options"`
 }
 
 func (a *App) uiState() uiStateResp {
 	peers, mons := a.db.Peers(), a.db.Monitors()
-	o := a.opt()
-	uo := uiOptions{Options: o, HasToken: o.TelegramToken != ""}
-	uo.TelegramToken = "" // mai verso il browser
+	uo := a.uiOptions()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := uiStateResp{SelfID: a.selfID, EgressIP: a.egressIP, Now: nowMs(),
@@ -201,12 +199,26 @@ func (a *App) uiDeletePeer(w http.ResponseWriter, r *http.Request) {
 // poi invio dell'intero db locale (che include il peer corrente) a tutti i peer.
 func (a *App) uiJoin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		URL string `json:"url"`
+		URL   string `json:"url"`
+		Token string `json:"token"` // cluster_token del cluster a cui unirsi (se non già impostato)
 	}
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	in.URL = strings.TrimRight(in.URL, "/")
+	in.URL = trimURL(in.URL)
+	if in.Token = strings.TrimSpace(in.Token); in.Token != "" && in.Token != a.opt().ClusterToken {
+		if len(in.Token) < 16 {
+			httpError(w, http.StatusBadRequest, "token troppo corto")
+			return
+		}
+		// updated=0 come i default: non prevale sul valore già presente nel cluster
+		v, _ := json.Marshal(in.Token)
+		if err := a.db.PutOpt(Opt{Name: "cluster_token", Value: v}); err != nil {
+			httpError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = a.loadOptions()
+	}
 	if err := a.pullFrom(in.URL); err != nil {
 		httpError(w, http.StatusBadGateway, "join fallito: "+err.Error())
 		return

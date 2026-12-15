@@ -13,22 +13,23 @@ dipendenza esterna ([bbolt](https://github.com/etcd-io/bbolt)). Binario statico:
 go mod tidy
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o onoda .
 
-# primo nodo (genera il cluster_token e lo stampa)
-sudo ./onoda -install -public-url https://nodo1.example.com:65045
+# primo nodo: cluster_token casuale generato al primo avvio e stampato
+sudo ./onoda -install -url https://nodo1.example.com:65045
 # altri nodi, con lo stesso token
-sudo ./onoda -install -public-url https://nodo2.example.com:65045 -token <cluster_token>
+sudo ./onoda -install -url https://nodo2.example.com:65045 -token <cluster_token>
 ```
 
-`-install` copia l'eseguibile in `/opt/onoda`, crea la struttura, scrive il servizio (OpenRC su
-Alpine, systemd su Debian) e la configurazione di logrotate, installa `curl` se manca (serve allo
-script di alert), abilita il servizio al boot e lo avvia. Rieseguito, aggiorna binario e servizio.
-Poi, dalla UI di ogni nodo aggiuntivo: **Join** con l'URL API del primo nodo.
+`-install` ferma il servizio se già presente, copia l'eseguibile in `/opt/onoda`, inizializza il db
+se assente, applica `-url`/`-token`, scrive il servizio (OpenRC su Alpine, systemd su Debian) e
+logrotate, installa `curl` se manca (serve allo script di alert), abilita il servizio al boot e lo
+avvia. Poi, dalla UI di ogni nodo aggiuntivo: **Join** con l'URL API del primo nodo.
 
-Al primo avvio, se assente, viene creata la struttura predefinita:
+Non esiste alcun file di configurazione. A ogni avvio onoda legge `/opt/onoda/db/db.db`; se non
+esiste lo inizializza con i parametri di default (token casuale compreso), inserisce se stesso nella
+tabella `peers` e poi lo legge. Struttura creata se assente:
 
 ```
 /opt/onoda/onoda                   eseguibile
-/opt/onoda/onoda.json              configurazione locale del nodo
 /opt/onoda/ui-credentials.txt      credenziali web UI generate (da eliminare dopo averle annotate)
 /opt/onoda/db/db.db                database bbolt
 /opt/onoda/actions/alert.sh        script di alert Telegram (generato dalla UI)
@@ -45,15 +46,41 @@ Al primo avvio, se assente, viene creata la struttura predefinita:
 
 ## Configurazione
 
-**Locale** (`onoda.json`, per nodo): `api_listen`, `ui_listen`, `public_url` (URL API del nodo,
-obbligatorio alla prima registrazione), `cluster_token` (identico su tutti i nodi), `tls_cert`,
-`tls_key`, `tls_skip_verify`, `oauth` (opzionale: login Google Workspace al posto di quello locale).
+Tutti i parametri stanno nella tabella `options` del db, modificabili dalla UI o da riga di comando:
 
-**Di cluster** (tabella `options` del db, modificabile dalla UI): intervallo di check, timeout,
-`down_after_s`, `retry_after_s`, `remind_interval_s`, `sync_interval_s`, `retention_days`,
-`web_probes`, `robot_url`, chat id e token Telegram. **Ogni salvataggio invia l'intera
-configurazione (opzioni, peer, monitor) a tutti i peer**, che la salvano nel proprio db; la UI
-mostra l'esito per ogni peer.
+- record **senza** `peers_id`: valore comune a tutti i nodi;
+- record **con** `peers_id`: valore specifico di quel nodo, che prevale su quello comune.
+
+| opzione | default | note |
+|---|---|---|
+| `api_listen` | `:65045` | richiede riavvio |
+| `ui_listen` | `127.0.0.1:65046` | richiede riavvio |
+| `tls_cert`, `tls_key` | | TLS delle API tra peer, richiede riavvio |
+| `tls_skip_verify` | `false` | solo per certificati self-signed tra peer |
+| `cluster_token` | casuale | identico su tutti i nodi; si imposta con Join o `-token` |
+| `check_interval_s`, `timeout_s`, `down_after_s` | 10, 5, 60 | |
+| `retry_after_s` | 900 | attesa prima di ritentare un'azione fallita |
+| `remind_interval_s` | 3600 | |
+| `sync_interval_s` | 60 | |
+| `retention_days` | 30 | |
+| `web_probes` | google, cloudflare, microsoft | verifica della rete locale |
+| `robot_url` | `https://robot-ws.your-server.de` | |
+| `telegram_cid`, `telegram_token` | | alert |
+| `oauth_*` | | login Google Workspace opzionale |
+
+L'URL API di ogni nodo è il campo `url` della tabella `peers` (al primo avvio
+`http://<ip uscita>:<porta api>`, da correggere dalla UI o con `-url`).
+
+**Ogni salvataggio invia l'intera configurazione (opzioni, peer, monitor) a tutti i peer**, che la
+salvano nel proprio db; la UI mostra l'esito per ogni peer.
+
+Da riga di comando (a servizio fermo, il db è in uso esclusivo):
+
+```sh
+onoda -set api_listen=10.0.0.1:65045      # opzione di questo nodo
+onoda -set-common down_after_s=90         # opzione comune
+onoda -url https://nodo1.example.com:65045 -token <cluster_token>
+```
 
 ## Sincronizzazione del db
 
@@ -69,7 +96,7 @@ sessione) è locale e non viene replicato.
 
 | bucket | chiave | contenuto |
 |---|---|---|
-| `options` | `cluster` | parametri di cluster |
+| `options` | `peers_id\|nome` | parametri (peers_id vuoto = comune) |
 | `peers` | `peers_id` (MAC senza separatori) | url (endpoint API), name |
 | `monitors` | `monitors_id` | url, failoverip, masterip, slaveip, fail, peers_id, action, credenziali Robot, remind |
 | `downs` | `monitors_id\|peers_id\|dt` | down rilevati (dt in ms) |
@@ -80,7 +107,7 @@ sessione) è locale e non viene replicato.
 
 Il MAC address serve solo a identificare il nodo: all'avvio onoda cerca nella tabella `peers` un
 `peers_id` uguale al MAC di una delle sue NIC. Se non lo trova si registra con il MAC della NIC di
-uscita e con l'URL di `public_url`. L'IP del nodo non viene memorizzato.
+uscita e un URL di default. L'IP del nodo non viene memorizzato.
 
 ## Logica di decisione
 

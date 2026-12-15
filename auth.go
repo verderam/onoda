@@ -87,7 +87,7 @@ button{background:#4c8dff;color:#fff;border:0;border-radius:5px;padding:8px;curs
 <button>Accedi</button></form></body></html>`))
 
 func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
-	if a.cfg.oauthEnabled() {
+	if a.opt().oauthEnabled() {
 		http.Redirect(w, r, "/auth/login", http.StatusFound)
 		return
 	}
@@ -96,7 +96,7 @@ func (a *App) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) loginSubmit(w http.ResponseWriter, r *http.Request) {
-	if a.cfg.oauthEnabled() {
+	if a.opt().oauthEnabled() {
 		http.Error(w, "login locale disabilitato (OAuth attivo)", http.StatusForbidden)
 		return
 	}

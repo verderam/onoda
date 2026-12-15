@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strings"
 )
@@ -58,8 +59,10 @@ func macOfIP(ip net.IP) string {
 	return ""
 }
 
-// identify determina il peers_id del nodo cercando nella tabella peers un MAC
-// presente sul sistema. Se non lo trova, registra il nodo con il MAC della NIC di uscita.
+// identify determina il peers_id del nodo cercando nella tabella peers un MAC presente
+// sul sistema, poi carica le opzioni effettive del nodo. Se il nodo non è nella tabella
+// (primo avvio, o db copiato da un altro nodo) vi inserisce se stesso con il MAC della NIC
+// di uscita e un URL API di default (http(s)://<ip uscita>:<porta api>, modificabile dalla UI).
 func (a *App) identify(forceID string) error {
 	ip, err := egressIPv4()
 	if err == nil {
@@ -73,48 +76,45 @@ func (a *App) identify(forceID string) error {
 		return errors.New("nessuna interfaccia di rete con MAC address")
 	}
 
-	var self *Peer
 	for _, p := range a.db.Peers() {
 		if _, ok := macs[p.PeersID]; ok {
-			p := p
-			self = &p
-			break
+			a.selfID = p.PeersID
+			return a.loadOptions()
 		}
 	}
 
-	if self == nil {
-		id := ""
-		if forceID != "" {
-			id = normMAC(forceID)
-		} else if ip != nil {
-			id = macOfIP(ip)
+	id := ""
+	if forceID != "" {
+		id = normMAC(forceID)
+	} else if ip != nil {
+		id = macOfIP(ip)
+	}
+	if _, ok := macs[id]; !ok {
+		keys := make([]string, 0, len(macs))
+		for k := range macs {
+			keys = append(keys, k)
 		}
-		if _, ok := macs[id]; !ok {
-			keys := make([]string, 0, len(macs))
-			for k := range macs {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			id = keys[0]
-		}
-		self = &Peer{PeersID: id}
-		a.log.Printf("nodo non presente nella tabella peers: registrato come %s", id)
+		sort.Strings(keys)
+		id = keys[0]
 	}
-	a.selfID = self.PeersID
-
-	// l'URL del peer si configura (public_url o UI); l'IP del nodo non viene memorizzato
-	url := strings.TrimRight(a.cfg.PublicURL, "/")
-	if url == "" {
-		url = self.URL
+	a.selfID = id
+	if err := a.loadOptions(); err != nil {
+		return err
 	}
-	if url == "" {
-		return fmt.Errorf("nodo %s non presente nella tabella peers: impostare public_url in onoda.json (es. https://nodo1.example.com:65045)", self.PeersID)
+	o := a.opt()
+	_, port, _ := net.SplitHostPort(o.APIListen)
+	scheme := "http"
+	if o.TLSCert != "" {
+		scheme = "https"
 	}
-	if self.URL != url || self.Updated == 0 {
-		self.URL, self.Updated = url, nowMs()
-		return a.db.PutPeer(*self)
+	host := a.egressIP
+	if host == "" {
+		host = "127.0.0.1"
 	}
-	return nil
+	name, _ := os.Hostname()
+	self := Peer{PeersID: id, URL: fmt.Sprintf("%s://%s:%s", scheme, host, port), Name: name, Updated: nowMs()}
+	a.log.Printf("nodo non presente nella tabella peers: inserito come %s (%s); verificare l'URL dalla UI", id, self.URL)
+	return a.db.PutPeer(self)
 }
 
 func (a *App) self() Peer {

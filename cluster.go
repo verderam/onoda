@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,9 +35,12 @@ type PeerView struct {
 	Monitors  map[string]MonView `json:"monitors"`
 }
 
-func newPeerClient(cfg *Config) *http.Client {
-	// timeout per richiesta impostato in peerCall (dipende dalle opzioni di cluster)
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}}}
+// peerClient: timeout per richiesta impostato in peerCall (dipende dalle opzioni).
+func (a *App) peerClient() *http.Client {
+	if a.opt().TLSSkipVerify {
+		return &http.Client{Transport: a.transports[1]}
+	}
+	return &http.Client{Transport: a.transports[0]}
 }
 
 func (a *App) localStatus() StatusResp {
@@ -67,9 +69,9 @@ func (a *App) peerCall(method, baseURL, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.cfg.ClusterToken)
+	req.Header.Set("Authorization", "Bearer "+a.opt().ClusterToken)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.client.Do(req)
+	resp, err := a.peerClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -131,7 +133,7 @@ func (a *App) mergeRemote(d Dump) error {
 	d.Downs, d.Events = downs, events
 	changed, err := a.db.Merge(d)
 	if changed {
-		if d.Options != nil {
+		if len(d.Options) > 0 {
 			if err := a.loadOptions(); err != nil {
 				a.log.Printf("ricarica opzioni: %v", err)
 			}

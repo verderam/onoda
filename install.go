@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +12,7 @@ import (
 )
 
 // Installazione come servizio, integrata nell'eseguibile:
-//   onoda -install -public-url https://nodo1.example.com:65045 [-token <cluster_token>] [-dir /opt/onoda]
+//   onoda -install [-url https://nodo1.example.com:65045] [-token <cluster_token>] [-dir /opt/onoda]
 
 const openrcTpl = `#!/sbin/openrc-run
 # generato da onoda -install
@@ -57,6 +58,57 @@ const logrotateTpl = `{{DIR}}/logs/onoda.log {
 	copytruncate
 }
 `
+
+// applyCLI applica al db le impostazioni passate da riga di comando.
+func (a *App) applyCLI(publicURL, token string, setNode, setCommon []string) error {
+	if token != "" {
+		if len(token) < 16 {
+			return errors.New("token troppo corto (min 16 caratteri)")
+		}
+		v, _ := json.Marshal(token)
+		if err := a.db.PutOpt(Opt{Name: "cluster_token", Value: v}); err != nil {
+			return err
+		}
+	}
+	if publicURL != "" {
+		self := a.self()
+		self.URL, self.Updated = trimURL(publicURL), nowMs()
+		if err := a.db.PutPeer(self); err != nil {
+			return err
+		}
+	}
+	parse := func(list []string) (map[string]json.RawMessage, error) {
+		m := map[string]json.RawMessage{}
+		for _, kv := range list {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return nil, fmt.Errorf("formato atteso nome=valore: %q", kv)
+			}
+			if json.Valid([]byte(v)) {
+				m[k] = json.RawMessage(v)
+			} else { // stringa semplice
+				m[k], _ = json.Marshal(v)
+			}
+		}
+		return m, nil
+	}
+	for _, x := range []struct {
+		peersID string
+		list    []string
+	}{{a.selfID, setNode}, {"", setCommon}} {
+		if len(x.list) == 0 {
+			continue
+		}
+		m, err := parse(x.list)
+		if err != nil {
+			return err
+		}
+		if _, err := a.setOpts(x.peersID, m, nil); err != nil {
+			return err
+		}
+	}
+	return a.loadOptions()
+}
 
 func tpl(s, dir string) string { return strings.ReplaceAll(s, "{{DIR}}", dir) }
 
@@ -106,6 +158,12 @@ func runInstall(dir, publicURL, token string) error {
 	}
 	fmt.Println(">> sistema di init:", initSys)
 
+	// il db è in uso esclusivo: fermare il servizio se già installato
+	if initSys == "openrc" && fileExists("/etc/init.d/onoda") {
+		_ = exec.Command("rc-service", "onoda", "stop").Run()
+	} else if initSys == "systemd" && fileExists("/etc/systemd/system/onoda.service") {
+		_ = exec.Command("systemctl", "stop", "onoda").Run()
+	}
 	if err := setupLayout(dir); err != nil {
 		return err
 	}
@@ -124,24 +182,18 @@ func runInstall(dir, publicURL, token string) error {
 		fmt.Println(">> eseguibile copiato in", dst)
 	}
 
-	// configurazione locale
-	cfgPath := filepath.Join(dir, "onoda.json")
-	cfg, _, err := loadConfig(cfgPath)
+	// db: inizializzato se assente, poi aggiornato con -url e -token
+	app, err := openApp(dir, "")
 	if err != nil {
 		return err
 	}
-	if publicURL != "" {
-		cfg.PublicURL = strings.TrimRight(publicURL, "/")
-	}
-	if token != "" {
-		if len(token) < 16 {
-			return errors.New("token troppo corto (min 16 caratteri)")
-		}
-		cfg.ClusterToken = token
-	}
-	if err := writeConfig(cfgPath, cfg); err != nil {
+	if err := app.applyCLI(publicURL, token, nil, nil); err != nil {
+		app.db.Close()
 		return err
 	}
+	self := app.self()
+	clusterToken, selfID := app.opt().ClusterToken, app.selfID
+	app.db.Close()
 
 	// curl serve allo script di alert Telegram
 	if _, err := exec.LookPath("curl"); err != nil {
@@ -162,7 +214,7 @@ func runInstall(dir, publicURL, token string) error {
 		_ = os.WriteFile("/etc/logrotate.d/onoda", []byte(tpl(logrotateTpl, dir)), 0o644)
 	}
 
-	start := cfg.PublicURL != ""
+	start := true
 	switch initSys {
 	case "openrc":
 		if err := os.WriteFile("/etc/init.d/onoda", []byte(tpl(openrcTpl, dir)), 0o755); err != nil {
@@ -193,15 +245,11 @@ func runInstall(dir, publicURL, token string) error {
 		}
 	}
 
-	if !start {
-		fmt.Println(">> servizio installato e abilitato al boot, NON avviato: manca public_url.")
-		fmt.Println("   rilanciare con: onoda -install -public-url https://<host>:65045 [-token <cluster_token>]")
-		return nil
-	}
 	fmt.Println(">> servizio onoda installato, abilitato al boot e avviato")
-	fmt.Println(">> configurazione:", cfgPath, "- cluster_token:", cfg.ClusterToken)
-	fmt.Println("   (usare lo stesso token sugli altri nodi: -token", cfg.ClusterToken+")")
-	fmt.Println(">> credenziali web UI:", filepath.Join(dir, "ui-credentials.txt"), "(create al primo avvio del servizio)")
+	fmt.Printf(">> nodo %s, URL API %s (modificabile dalla web UI)\n", selfID, self.URL)
+	fmt.Println(">> cluster_token:", clusterToken)
+	fmt.Println("   per gli altri nodi: onoda -install -token", clusterToken, "[-url https://<host>:65045]")
+	fmt.Println(">> credenziali web UI:", filepath.Join(dir, "ui-credentials.txt"))
 	fmt.Println(">> web UI: http://127.0.0.1:65046 (solo locale: ssh -L 65046:127.0.0.1:65046 <nodo>)")
 	return nil
 }
