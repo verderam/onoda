@@ -7,6 +7,12 @@ confermato dalla maggioranza dei nodi raggiungibili.
 Un unico eseguibile Go (switch Hetzner, web UI, installazione del servizio inclusi), con una sola
 dipendenza esterna ([bbolt](https://github.com/etcd-io/bbolt)). Binario statico: identico su Alpine e Debian.
 
+## Binari precompilati
+
+GitHub Actions compila a ogni push binari statici `linux/amd64` e `linux/arm64` (tab **Actions** →
+ultimo run → artifact `onoda`). Con un tag `v*` (es. `git tag v0.1.0 && git push --tags`) crea una
+release con i binari allegati.
+
 ## Installazione
 
 ```sh

@@ -19,6 +19,9 @@ import (
 
 const defaultDir = "/opt/onoda"
 
+// version è impostata in compilazione: -ldflags "-X main.version=..."
+var version = "dev"
+
 type App struct {
 	dir        string
 	db         *Store
@@ -117,8 +120,13 @@ func main() {
 	var setNode, setCommon []string
 	flag.Func("set", "imposta un'opzione di questo nodo: nome=valore (ripetibile), poi esce", func(s string) error { setNode = append(setNode, s); return nil })
 	flag.Func("set-common", "imposta un'opzione comune: nome=valore (ripetibile), poi esce", func(s string) error { setCommon = append(setCommon, s); return nil })
+	showVersion := flag.Bool("version", false, "mostra la versione ed esce")
 	flag.Parse()
 
+	if *showVersion {
+		fmt.Println("onoda", version)
+		return
+	}
 	if *install {
 		if err := runInstall(*dir, *publicURL, *token); err != nil {
 			fmt.Fprintln(os.Stderr, "errore:", err)
@@ -146,7 +154,7 @@ func main() {
 		return
 	}
 	app.running = true
-	app.log.Printf("nodo %s avviato (ip uscita %s)", app.selfID, app.egressIP)
+	app.log.Printf("onoda %s: nodo %s avviato (ip uscita %s)", version, app.selfID, app.egressIP)
 
 	go app.hub.run()
 	go app.monitorLoop()

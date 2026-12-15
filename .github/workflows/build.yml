@@ -1,0 +1,53 @@
+# Compila onoda su GitHub Actions: binari statici linux/amd64 e linux/arm64.
+# - ogni push/PR: binari scaricabili come artifact del workflow
+# - tag v* (es. v0.1.0): release GitHub con i binari allegati
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Dipendenze
+        run: go mod tidy && go mod verify
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: |
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME}-$(git rev-parse --short HEAD)"
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags="-s -w -X main.version=${VERSION}" -o dist/onoda-linux-$arch .
+          done
+          cp go.sum dist/
+          (cd dist && sha256sum onoda-linux-* > SHA256SUMS)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onoda
+          path: dist/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/onoda-linux-* dist/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes
