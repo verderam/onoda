@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>onoda</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--fg:#e6e6e6;--mut:#8b93a1;--ok:#2fbf71;--ko:#e5484d;--warn:#f5a524;--acc:#4c8dff;--bd:#262b36}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--bd)}
+header h1{font-size:18px;margin:0}header .mut{margin-left:auto}
+main{padding:16px 20px;display:grid;gap:16px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px 14px}
+h2{font-size:15px;margin:0 0 10px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:top}
+th{color:var(--mut);font-weight:500;font-size:12px}
+.mut{color:var(--mut)}.ok{color:var(--ok)}.ko{color:var(--ko)}.warn{color:var(--warn)}
+.b{display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;margin:1px 2px;border:1px solid var(--bd)}
+.b.ok{border-color:var(--ok)}.b.ko{border-color:var(--ko)}.b.warn{border-color:var(--warn)}
+button{background:var(--bd);color:var(--fg);border:0;border-radius:5px;padding:4px 10px;cursor:pointer}
+button.p{background:var(--acc)}button.d{background:#5a2226}
+form{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:10px}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
+input,select{background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;min-width:130px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+code{font-size:12px}
+</style>
+</head>
+<body>
+<header><h1>onoda</h1><span id="self" class="mut"></span><span id="conn" class="mut"></span></header>
+<main>
+<section>
+  <h2>Monitor</h2>
+  <table><thead><tr><th>Nome / URL</th><th>Failover</th><th>Questo nodo</th><th>Altri nodi</th><th>Stato</th><th></th></tr></thead><tbody id="mons"></tbody></table>
+  <form id="fmon">
+    <input type="hidden" name="monitors_id">
+    <label>Nome<input name="name" required></label>
+    <label>URL<input name="url" required placeholder="https://example.com/health" size="30"></label>
+    <label>Failover IP<input name="failoverip"></label>
+    <label>Master IP<input name="masterip"></label>
+    <label>Slave IP<input name="slaveip"></label>
+    <label>Azione<input name="action" placeholder="hetzner | none | script:nome"></label>
+    <label>Robot user<input name="robot_user"></label>
+    <label>Robot password<input name="robot_pass" type="password" placeholder="(invariata)"></label>
+    <label>Script remind<input name="remind" placeholder="remind.sh"></label>
+    <button class="p">Salva</button><button type="button" onclick="resetForm('fmon')">Nuovo</button>
+  </form>
+</section>
+<section>
+  <h2>Peer</h2>
+  <table><thead><tr><th>peers_id</th><th>Nome</th><th>URL</th><th>IP uscita</th><th>Stato</th><th></th></tr></thead><tbody id="peers"></tbody></table>
+  <form id="fpeer">
+    <label>peers_id (MAC)<input name="peers_id" required></label>
+    <label>Nome<input name="name"></label>
+    <label>URL API<input name="url" required placeholder="https://10.0.0.2:65045"></label>
+    <button class="p">Salva peer</button>
+  </form>
+  <form id="fjoin">
+    <label>Unisci a cluster esistente (URL di un nodo)<input name="url" required size="34"></label>
+    <button class="p">Join</button>
+  </form>
+</section>
+<div class="grid2">
+<section><h2>Eventi</h2><table><thead><tr><th>Data</th><th>Monitor</th><th>Peer</th><th>Tipo</th><th>Esito</th></tr></thead><tbody id="events"></tbody></table></section>
+<section><h2>Down rilevati</h2><table><thead><tr><th>Data</th><th>Monitor</th><th>Peer</th></tr></thead><tbody id="downs"></tbody></table></section>
+</div>
+</main>
+<script>
+let S = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dt = ms => ms ? new Date(ms).toLocaleString('it-IT') + '.' + String(ms % 1000).padStart(3, '0') : '';
+const mname = id => (S.monitors.find(m => m.monitors_id === id) || {}).name || id;
+
+function render() {
+  $('self').textContent = `nodo ${S.self_id} · ip uscita ${S.egress_ip}`;
+  $('mons').innerHTML = S.monitors.map(m => {
+    const l = m.local;
+    const loc = l.last_check ? (l.up ? '<span class="b ok">UP</span>' : l.down ? '<span class="b ko">DOWN</span>' : '<span class="b warn">KO</span>') : '<span class="mut">-</span>';
+    const others = S.peers.filter(p => !p.self).map(p => {
+      const v = m.views[p.peers_id];
+      const c = !v ? '' : v.up ? 'ok' : v.down ? 'ko' : 'warn';
+      return `<span class="b ${c}" title="${esc(p.peers_id)}">${esc(p.name || p.peers_id)}</span>`;
+    }).join('');
+    const stato = m.fail ? `<span class="ko">FAIL</span> <span class="mut">da ${esc(m.peers_id)}</span>` : '<span class="ok">attivo</span>';
+    return `<tr><td><b>${esc(m.name)}</b><br><code class="mut">${esc(m.url)}</code></td>
+      <td><code>${esc(m.failoverip)}</code><br><span class="mut">M ${esc(m.masterip)} · S ${esc(m.slaveip)}</span><br><span class="mut">${esc(m.action)}</span></td>
+      <td>${loc}<br><span class="mut">${esc(l.last_err || '')}</span><br><span class="mut">${esc(l.decision || '')}</span></td>
+      <td>${others}</td><td>${stato}</td>
+      <td><button onclick="editMon('${m.monitors_id}')">Modifica</button>
+      ${m.fail ? `<button onclick="act('POST','/ui/api/monitors/${m.monitors_id}/reset','Riattivare gli switch per ${esc(m.name)}?')">Reset fail</button>` : ''}
+      <button class="d" onclick="act('DELETE','/ui/api/monitors/${m.monitors_id}','Eliminare ${esc(m.name)}?')">Elimina</button></td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="mut">nessun monitor</td></tr>';
+  $('peers').innerHTML = S.peers.map(p => `<tr><td><code>${esc(p.peers_id)}</code>${p.self ? ' <span class="b">questo</span>' : ''}</td>
+    <td>${esc(p.name)}</td><td><code>${esc(p.url)}</code></td><td>${esc(p.egress_ip)}</td>
+    <td>${p.reachable ? '<span class="ok">raggiungibile</span>' : `<span class="ko">irraggiungibile</span><br><span class="mut">${esc(p.err || '')}</span>`}</td>
+    <td>${p.self ? '' : `<button class="d" onclick="act('DELETE','/ui/api/peers/${p.peers_id}','Eliminare il peer ${p.peers_id}?')">Elimina</button>`}</td></tr>`).join('');
+  $('events').innerHTML = S.events.map(e => `<tr><td>${dt(e.dt)}</td><td>${esc(mname(e.monitors_id))}</td><td><code>${esc(e.peers_id)}</code></td>
+    <td>${esc(e.kind)}</td><td class="${e.ok ? 'ok' : 'ko'}">${esc(e.message)}</td></tr>`).join('') || '<tr><td colspan="5" class="mut">nessun evento</td></tr>';
+  $('downs').innerHTML = S.downs.map(d => `<tr><td>${dt(d.dt)}</td><td>${esc(mname(d.monitors_id))}</td><td><code>${esc(d.peers_id)}</code></td></tr>`).join('') || '<tr><td colspan="3" class="mut">nessun down</td></tr>';
+}
+
+async function api(method, url, body) {
+  const r = await fetch(url, {method, headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function act(method, url, confirmMsg) {
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  try { await api(method, url); await load(); } catch (e) { alert(e.message); }
+}
+function formData(f) { return Object.fromEntries(new FormData(f).entries()); }
+function resetForm(id) { $(id).reset(); $(id).elements.monitors_id && ($(id).elements.monitors_id.value = ''); }
+function editMon(id) {
+  const m = S.monitors.find(x => x.monitors_id === id), f = $('fmon');
+  for (const el of f.elements) if (el.name && el.name !== 'robot_pass') el.value = m[el.name] ?? '';
+  f.robot_pass.value = '';
+  f.scrollIntoView({behavior: 'smooth'});
+}
+$('fmon').onsubmit = async ev => { ev.preventDefault();
+  try { await api('POST', '/ui/api/monitors', formData(ev.target)); resetForm('fmon'); await load(); } catch (e) { alert(e.message); } };
+$('fpeer').onsubmit = async ev => { ev.preventDefault();
+  try { await api('POST', '/ui/api/peers', formData(ev.target)); ev.target.reset(); await load(); } catch (e) { alert(e.message); } };
+$('fjoin').onsubmit = async ev => { ev.preventDefault();
+  try { await api('POST', '/ui/api/join', formData(ev.target)); ev.target.reset(); await load(); } catch (e) { alert(e.message); } };
+
+async function load() { try { S = await api('GET', '/ui/api/state'); render(); } catch (e) { $('conn').textContent = e.message; } }
+
+let poll = null;
+function connect() {
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = () => { $('conn').textContent = '● live'; clearInterval(poll); poll = null; };
+  ws.onmessage = ev => { S = JSON.parse(ev.data); render(); };
+  ws.onclose = () => {
+    $('conn').textContent = '○ riconnessione…';
+    if (!poll) poll = setInterval(load, 5000); // fallback se il websocket non è disponibile
+    setTimeout(connect, 3000);
+  };
+}
+load().then(connect);
+</script>
+</body>
+</html>
