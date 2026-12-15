@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -30,10 +31,9 @@ func (a *App) redirectURL() string {
 	if a.cfg.OAuth.RedirectURL != "" {
 		return a.cfg.OAuth.RedirectURL
 	}
-	return a.self().URL + "/auth/callback"
+	_, port, _ := net.SplitHostPort(a.cfg.UIListen)
+	return "http://localhost:" + port + "/auth/callback"
 }
-
-func (a *App) secureCookies() bool { return a.cfg.TLSCert != "" }
 
 func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 	if !a.cfg.oauthEnabled() {
@@ -41,7 +41,7 @@ func (a *App) authLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := randomHex(16)
-	http.SetCookie(w, &http.Cookie{Name: "onoda_state", Value: state, Path: "/auth", MaxAge: 600, HttpOnly: true, Secure: a.secureCookies(), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: "onoda_state", Value: state, Path: "/auth", MaxAge: 600, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	q := url.Values{
 		"client_id":     {a.cfg.OAuth.ClientID},
 		"redirect_uri":  {a.redirectURL()},
@@ -74,8 +74,7 @@ func (a *App) authCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.Printf("login UI: %s", email)
-	exp := time.Now().Add(sessionTTL).UnixMilli()
-	http.SetCookie(w, &http.Cookie{Name: "onoda_session", Value: a.signSession(email, exp), Path: "/", MaxAge: int(sessionTTL.Seconds()), HttpOnly: true, Secure: a.secureCookies(), SameSite: http.SameSiteLaxMode})
+	a.setSession(w, email)
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -125,9 +124,4 @@ func (a *App) exchangeCode(code string) (string, error) {
 		return "", fmt.Errorf("%s non autorizzato", ui.Email)
 	}
 	return ui.Email, nil
-}
-
-func (a *App) authLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: "onoda_session", Value: "", Path: "/", MaxAge: -1})
-	http.Redirect(w, r, "/", http.StatusFound)
 }

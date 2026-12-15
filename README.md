@@ -13,25 +13,35 @@ confermato dalla maggioranza dei nodi raggiungibili.
 ```
 onoda           binario
 onoda.json      configurazione (creata con i default al primo avvio)
+ui-credentials.txt  credenziali della web UI generate al primo avvio (da eliminare dopo averle annotate)
 db/db.db        database bbolt
 actions/        script eseguibili per azioni e remind
 logs/onoda.log  log
 ```
 
+## Porte
+
+| porta | default | uso |
+|---|---|---|
+| API peer | `:65045` (`api_listen`) | comunicazione tra nodi, da esporre agli altri peer |
+| web UI | `127.0.0.1:65046` (`ui_listen`) | solo locale: `ssh -L 65046:127.0.0.1:65046 nodo` |
+
 ## Identità dei nodi
 
-All'avvio il nodo legge la tabella `peers` e cerca un `peers_id` uguale al MAC (senza separatori,
-minuscolo) di una delle sue NIC. Se non lo trova si registra con il MAC della NIC di uscita verso
-internet. L'IPv4 di uscita è memorizzato nel peer (`egress_ip`) come informazione, non come id.
+Il MAC address serve solo a identificare univocamente il nodo. All'avvio il nodo legge la tabella
+`peers` e cerca un `peers_id` uguale al MAC (senza separatori, minuscolo) di una delle sue NIC. Se
+non lo trova si registra con il MAC della NIC di uscita e con l'URL API indicato in `public_url`
+(obbligatorio in questo caso). L'IP del nodo non viene memorizzato: conta solo l'URL configurato.
 
 ## Tabelle
 
 | bucket     | chiave                         | contenuto |
 |------------|--------------------------------|-----------|
-| `peers`    | `peers_id`                     | url (endpoint API), name, egress_ip |
+| `peers`    | `peers_id`                     | url (endpoint API), name |
 | `monitors` | `monitors_id`                  | url, failoverip, masterip, slaveip, fail, peers_id, action, credenziali Robot, remind |
 | `downs`    | `monitors_id\|peers_id\|dt`    | down rilevati (dt in ms); la chiave rende univoca la terna |
 | `events`   | `events_id`                    | esiti di switch e remind |
+| `settings` | chiave                         | **locale, non replicato**: credenziali UI (hash PBKDF2), chiave di sessione |
 
 Replica: `peers` e `monitors` last-writer-wins sul campo `updated` (le cancellazioni sono
 tombstone), `downs` ed `events` in sola aggiunta. Ogni modifica viene inviata subito ai peer
@@ -58,8 +68,9 @@ Azioni: `hetzner` (default), `none`, `script:<nome>` (eseguibile in `actions/`, 
 
 | campo | default | note |
 |---|---|---|
-| `listen` | `:65045` | |
-| `public_url` | `http(s)://<ip uscita>:65045` | URL con cui gli altri nodi raggiungono questo |
+| `api_listen` | `:65045` | API tra peer |
+| `ui_listen` | `127.0.0.1:65046` | web UI |
+| `public_url` | | URL API con cui gli altri nodi raggiungono questo (obbligatorio alla prima registrazione) |
 | `cluster_token` | casuale | **identico su tutti i nodi**: autentica le API tra peer |
 | `tls_cert`, `tls_key` | | consigliato: i dati replicati includono le credenziali Robot |
 | `tls_skip_verify` | `false` | solo per certificati self-signed tra peer |
@@ -69,22 +80,25 @@ Azioni: `hetzner` (default), `none`, `script:<nome>` (eseguibile in `actions/`, 
 | `sync_interval_s` | 60 | |
 | `retention_days` | 30 | pulizia di downs/events |
 | `web_probes` | google, cloudflare, microsoft | verifica della rete locale |
-| `oauth` | | `client_id`, `client_secret`, `allowed_domain` e/o `allowed_emails`, `redirect_url` opzionale |
+| `oauth` | | opzionale: `client_id`, `client_secret`, `allowed_domain` e/o `allowed_emails`, `redirect_url` |
 
-Accesso alla UI: con `oauth` configurato, login Google Workspace (il cookie vale su tutti i nodi);
-altrimenti Basic auth `admin` / `cluster_token`. Ogni nodo va registrato come redirect URI
-(`<public_url>/auth/callback`) nel client OAuth di Google Cloud.
+Accesso alla UI: di default utente e password generati al primo avvio (hash nel db, in chiaro solo
+in `ui-credentials.txt`). Per rigenerarli, a servizio fermo: `onoda -dir /opt/onoda -reset-ui-password`.
+Con `oauth` configurato si usa invece il login Google Workspace (redirect URI di default
+`http://localhost:65046/auth/callback`).
 
 ## Compilazione e installazione
 
 ```sh
 go mod tidy
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o onoda .
-sudo sh install.sh      # Alpine (OpenRC) o Debian (systemd); compila da sé se trova Go
+# Alpine (OpenRC) o Debian (systemd); compila da sé se trova Go
+sudo PUBLIC_URL=https://nodo1.example.com:65045 sh install.sh
+sudo PUBLIC_URL=https://nodo2.example.com:65045 CLUSTER_TOKEN=<token del nodo1> sh install.sh
 ```
 
-Avvio del cluster: installare su ogni nodo, copiare lo stesso `cluster_token` in tutti gli
-`onoda.json`, riavviare, poi dalla UI di ogni nodo aggiuntivo usare **Join** con l'URL del primo.
+Avvio del cluster: installare il primo nodo, poi gli altri con lo stesso `CLUSTER_TOKEN`; dalla UI
+di ogni nodo aggiuntivo usare **Join** con l'URL API del primo.
 
 Test di più nodi sulla stessa macchina: `onoda -dir /tmp/n1 -id aaaaaaaaaaa1` (l'opzione `-id`
 forza il peers_id e serve solo per i test).

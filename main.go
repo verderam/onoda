@@ -22,7 +22,8 @@ type App struct {
 	client *http.Client // client verso i peer
 
 	selfID   string
-	egressIP string
+	egressIP string // solo informativo
+	sessKey  []byte
 
 	mu        sync.Mutex
 	states    map[string]*MonState // stato locale per monitors_id
@@ -35,6 +36,7 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 func main() {
 	dir := flag.String("dir", defaultDir, "cartella base dell'applicazione")
 	forceID := flag.String("id", "", "forza il peers_id (solo per test di più nodi sulla stessa macchina)")
+	resetPass := flag.Bool("reset-ui-password", false, "genera nuove credenziali della web UI ed esce (a servizio fermo)")
 	flag.Parse()
 
 	for _, d := range []string{*dir, filepath.Join(*dir, "db"), filepath.Join(*dir, "actions"), filepath.Join(*dir, "logs")} {
@@ -58,7 +60,7 @@ func main() {
 
 	db, err := openStore(filepath.Join(*dir, "db", "db.db"))
 	if err != nil {
-		logger.Fatalf("database: %v", err)
+		logger.Fatalf("database: %v (se il servizio è in esecuzione va fermato prima)", err)
 	}
 	defer db.Close()
 
@@ -73,6 +75,16 @@ func main() {
 	}
 	app.hub = newHub(app)
 
+	if *resetPass {
+		if err := resetUIPassword(app); err != nil {
+			logger.Fatal(err)
+		}
+		return
+	}
+	if err := app.ensureUI(); err != nil {
+		logger.Fatalf("credenziali UI: %v", err)
+	}
+
 	if err := app.identify(*forceID); err != nil {
 		logger.Fatalf("identificazione nodo: %v", err)
 	}
@@ -84,7 +96,6 @@ func main() {
 	go app.remindLoop()
 	go app.pruneLoop()
 
-	if err := app.serve(); err != nil {
-		logger.Fatalf("server web: %v", err)
-	}
+	go func() { logger.Fatalf("server API: %v", app.serveAPI()) }()
+	logger.Fatalf("server web UI: %v", app.serveUI())
 }

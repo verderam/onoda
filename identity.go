@@ -102,25 +102,16 @@ func (a *App) identify(forceID string) error {
 	}
 	a.selfID = self.PeersID
 
-	url := a.cfg.PublicURL
+	// l'URL del peer si configura (public_url o UI); l'IP del nodo non viene memorizzato
+	url := strings.TrimRight(a.cfg.PublicURL, "/")
 	if url == "" {
 		url = self.URL
 	}
 	if url == "" {
-		_, port, _ := net.SplitHostPort(a.cfg.Listen)
-		scheme := "http"
-		if a.cfg.TLSCert != "" {
-			scheme = "https"
-		}
-		url = fmt.Sprintf("%s://%s:%s", scheme, a.egressIP, port)
+		return fmt.Errorf("nodo %s non presente nella tabella peers: impostare public_url in onoda.json (es. https://nodo1.example.com:65045)", self.PeersID)
 	}
-	url = strings.TrimRight(url, "/")
-
-	if self.URL != url || self.EgressIP != a.egressIP || self.Updated == 0 {
-		self.URL, self.EgressIP, self.Updated = url, a.egressIP, nowMs()
-		if self.Name == "" {
-			self.Name = a.egressIP
-		}
+	if self.URL != url || self.Updated == 0 {
+		self.URL, self.Updated = url, nowMs()
 		return a.db.PutPeer(*self)
 	}
 	return nil

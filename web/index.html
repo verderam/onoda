@@ -27,7 +27,7 @@ code{font-size:12px}
 </style>
 </head>
 <body>
-<header><h1>onoda</h1><span id="self" class="mut"></span><span id="conn" class="mut"></span></header>
+<header><h1>onoda</h1><span id="self" class="mut"></span><span id="conn" class="mut"></span><a href="/logout" class="mut">esci</a></header>
 <main>
 <section>
   <h2>Monitor</h2>
@@ -48,11 +48,11 @@ code{font-size:12px}
 </section>
 <section>
   <h2>Peer</h2>
-  <table><thead><tr><th>peers_id</th><th>Nome</th><th>URL</th><th>IP uscita</th><th>Stato</th><th></th></tr></thead><tbody id="peers"></tbody></table>
+  <table><thead><tr><th>peers_id</th><th>Nome</th><th>URL API</th><th>Stato</th><th></th></tr></thead><tbody id="peers"></tbody></table>
   <form id="fpeer">
     <label>peers_id (MAC)<input name="peers_id" required></label>
     <label>Nome<input name="name"></label>
-    <label>URL API<input name="url" required placeholder="https://10.0.0.2:65045"></label>
+    <label>URL API<input name="url" required placeholder="https://nodo2.example.com:65045"></label>
     <button class="p">Salva peer</button>
   </form>
   <form id="fjoin">
@@ -92,7 +92,7 @@ function render() {
       <button class="d" onclick="act('DELETE','/ui/api/monitors/${m.monitors_id}','Eliminare ${esc(m.name)}?')">Elimina</button></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="mut">nessun monitor</td></tr>';
   $('peers').innerHTML = S.peers.map(p => `<tr><td><code>${esc(p.peers_id)}</code>${p.self ? ' <span class="b">questo</span>' : ''}</td>
-    <td>${esc(p.name)}</td><td><code>${esc(p.url)}</code></td><td>${esc(p.egress_ip)}</td>
+    <td>${esc(p.name)}</td><td><code>${esc(p.url)}</code></td>
     <td>${p.reachable ? '<span class="ok">raggiungibile</span>' : `<span class="ko">irraggiungibile</span><br><span class="mut">${esc(p.err || '')}</span>`}</td>
     <td>${p.self ? '' : `<button class="d" onclick="act('DELETE','/ui/api/peers/${p.peers_id}','Eliminare il peer ${p.peers_id}?')">Elimina</button>`}</td></tr>`).join('');
   $('events').innerHTML = S.events.map(e => `<tr><td>${dt(e.dt)}</td><td>${esc(mname(e.monitors_id))}</td><td><code>${esc(e.peers_id)}</code></td>

@@ -151,9 +151,6 @@ func (a *App) uiPutPeer(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "peers_id (mac, 12 cifre hex) e url obbligatori")
 		return
 	}
-	if cur, ok := a.db.Peer(in.PeersID); ok && in.EgressIP == "" {
-		in.EgressIP = cur.EgressIP
-	}
 	in.Updated, in.Deleted = nowMs(), false
 	if err := a.saveAndSync(Dump{Peers: []Peer{in}}); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())

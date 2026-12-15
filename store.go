@@ -16,15 +16,15 @@ var (
 	bMonitors = []byte("monitors")
 	bDowns    = []byte("downs")
 	bEvents   = []byte("events")
+	bSettings = []byte("settings") // locale, non replicato (credenziali UI, chiave di sessione)
 )
 
 type Peer struct {
-	PeersID  string `json:"peers_id"` // mac address senza separatori, minuscolo
-	URL      string `json:"url"`      // endpoint API, es. https://10.0.0.1:65045
-	Name     string `json:"name"`
-	EgressIP string `json:"egress_ip"`
-	Updated  int64  `json:"updated"`
-	Deleted  bool   `json:"deleted,omitempty"`
+	PeersID string `json:"peers_id"` // mac address senza separatori, minuscolo
+	URL     string `json:"url"`      // endpoint API, es. https://nodo1.example.com:65045
+	Name    string `json:"name"`
+	Updated int64  `json:"updated"`
+	Deleted bool   `json:"deleted,omitempty"`
 }
 
 type Monitor struct {
@@ -84,7 +84,7 @@ func openStore(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bPeers, bMonitors, bDowns, bEvents} {
+		for _, b := range [][]byte{bPeers, bMonitors, bDowns, bEvents, bSettings} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -95,6 +95,26 @@ func openStore(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) Setting(k string) string {
+	var v string
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		v = string(tx.Bucket(bSettings).Get([]byte(k)))
+		return nil
+	})
+	return v
+}
+
+func (s *Store) PutSettings(kv map[string]string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		for k, v := range kv {
+			if err := tx.Bucket(bSettings).Put([]byte(k), []byte(v)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 func putJSON(tx *bolt.Tx, bucket []byte, key string, v any) error {
 	data, err := json.Marshal(v)
