@@ -21,7 +21,7 @@ button{background:var(--bd);color:var(--fg);border:0;border-radius:5px;padding:4
 button.p{background:var(--acc)}button.d{background:#5a2226}
 form{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:10px}
 label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
-input,select{background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;min-width:130px}
+input,select,textarea{background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:5px 7px;min-width:130px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:900px){.grid2{grid-template-columns:1fr}}
 code{font-size:12px}
 </style>
@@ -42,7 +42,7 @@ code{font-size:12px}
     <label>Azione<input name="action" placeholder="hetzner | none | script:nome"></label>
     <label>Robot user<input name="robot_user"></label>
     <label>Robot password<input name="robot_pass" type="password" placeholder="(invariata)"></label>
-    <label>Script remind<input name="remind" placeholder="remind.sh"></label>
+    <label>Script remind<input name="remind" placeholder="alert.sh"></label>
     <button class="p">Salva</button><button type="button" onclick="resetForm('fmon')">Nuovo</button>
   </form>
 </section>
@@ -60,6 +60,26 @@ code{font-size:12px}
     <button class="p">Join</button>
   </form>
 </section>
+<section>
+  <h2>Opzioni del cluster <span class="mut" style="font-weight:400">(salvate nel db e inviate a tutti i peer)</span></h2>
+  <form id="fopt">
+    <label>Check (s)<input name="check_interval_s" type="number" min="1"></label>
+    <label>Timeout (s)<input name="timeout_s" type="number" min="1"></label>
+    <label>Down dopo (s)<input name="down_after_s" type="number" min="0"></label>
+    <label>Riprova azione (s)<input name="retry_after_s" type="number" min="0"></label>
+    <label>Remind (s)<input name="remind_interval_s" type="number" min="60"></label>
+    <label>Sync db (s)<input name="sync_interval_s" type="number" min="5"></label>
+    <label>Retention (giorni)<input name="retention_days" type="number" min="1"></label>
+    <label>Robot API<input name="robot_url" size="28"></label>
+    <label>Web probe (uno per riga)<textarea name="web_probes" rows="3" cols="34"></textarea></label>
+    <label>Telegram chat id (CID)<input name="telegram_cid" placeholder="-100123456789"></label>
+    <label>Telegram bot token (TKN)<input name="telegram_token" type="password" placeholder="(invariato)"></label>
+    <button class="p">Salva e invia ai peer</button>
+    <button type="button" onclick="testAlert()">Invia test Telegram</button>
+    <button type="button" onclick="syncNow()">Sync ora</button>
+  </form>
+  <div id="optres" class="mut" style="margin-top:8px"></div>
+</section>
 <div class="grid2">
 <section><h2>Eventi</h2><table><thead><tr><th>Data</th><th>Monitor</th><th>Peer</th><th>Tipo</th><th>Esito</th></tr></thead><tbody id="events"></tbody></table></section>
 <section><h2>Down rilevati</h2><table><thead><tr><th>Data</th><th>Monitor</th><th>Peer</th></tr></thead><tbody id="downs"></tbody></table></section>
@@ -73,6 +93,7 @@ const dt = ms => ms ? new Date(ms).toLocaleString('it-IT') + '.' + String(ms % 1
 const mname = id => (S.monitors.find(m => m.monitors_id === id) || {}).name || id;
 
 function render() {
+  fillOptions(false);
   $('self').textContent = `nodo ${S.self_id} · ip uscita ${S.egress_ip}`;
   $('mons').innerHTML = S.monitors.map(m => {
     const l = m.local;
@@ -88,8 +109,8 @@ function render() {
       <td>${loc}<br><span class="mut">${esc(l.last_err || '')}</span><br><span class="mut">${esc(l.decision || '')}</span></td>
       <td>${others}</td><td>${stato}</td>
       <td><button onclick="editMon('${m.monitors_id}')">Modifica</button>
-      ${m.fail ? `<button onclick="act('POST','/ui/api/monitors/${m.monitors_id}/reset','Riattivare gli switch per ${esc(m.name)}?')">Reset fail</button>` : ''}
-      <button class="d" onclick="act('DELETE','/ui/api/monitors/${m.monitors_id}','Eliminare ${esc(m.name)}?')">Elimina</button></td></tr>`;
+      ${m.fail ? `<button class="p" onclick="failback('${m.monitors_id}')">Failback</button>` : ''}
+      <button class="d" onclick="delMon('${m.monitors_id}')">Elimina</button></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="mut">nessun monitor</td></tr>';
   $('peers').innerHTML = S.peers.map(p => `<tr><td><code>${esc(p.peers_id)}</code>${p.self ? ' <span class="b">questo</span>' : ''}</td>
     <td>${esc(p.name)}</td><td><code>${esc(p.url)}</code></td>
@@ -110,6 +131,10 @@ async function act(method, url, confirmMsg) {
   if (confirmMsg && !confirm(confirmMsg)) return;
   try { await api(method, url); await load(); } catch (e) { alert(e.message); }
 }
+function monById(id) { return S.monitors.find(m => m.monitors_id === id); }
+function failback(id) { const m = monById(id);
+  act('POST', `/ui/api/monitors/${id}/failback`, `Riportare il failover IP ${m.failoverip} sul master ${m.masterip} e rimuovere il flag fail per "${m.name}"? L'operazione viene eseguita da questo nodo.`); }
+function delMon(id) { act('DELETE', `/ui/api/monitors/${id}`, `Eliminare il monitor "${monById(id).name}"?`); }
 function formData(f) { return Object.fromEntries(new FormData(f).entries()); }
 function resetForm(id) { $(id).reset(); $(id).elements.monitors_id && ($(id).elements.monitors_id.value = ''); }
 function editMon(id) {
@@ -124,6 +149,38 @@ $('fpeer').onsubmit = async ev => { ev.preventDefault();
   try { await api('POST', '/ui/api/peers', formData(ev.target)); ev.target.reset(); await load(); } catch (e) { alert(e.message); } };
 $('fjoin').onsubmit = async ev => { ev.preventDefault();
   try { await api('POST', '/ui/api/join', formData(ev.target)); ev.target.reset(); await load(); } catch (e) { alert(e.message); } };
+
+const numKeys = ['check_interval_s','timeout_s','down_after_s','retry_after_s','remind_interval_s','sync_interval_s','retention_days'];
+let optUpdated = -1;
+function fillOptions(force) {
+  const o = S.options, f = $('fopt');
+  if (!force && (o.updated === optUpdated || f.contains(document.activeElement))) return;
+  optUpdated = o.updated;
+  for (const k of numKeys) f.elements[k].value = o[k];
+  f.robot_url.value = o.robot_url || '';
+  f.web_probes.value = (o.web_probes || []).join('\n');
+  f.telegram_cid.value = o.telegram_cid || '';
+  f.telegram_token.value = '';
+  f.telegram_token.placeholder = o.has_token ? '(invariato)' : '(non impostato)';
+}
+function peerResults(r) {
+  const p = Object.entries(r.peers || {});
+  return p.length ? p.map(([id, v]) => `${id}: ${v === 'ok' ? '✔' : '✖ ' + v}`).join(' · ') : 'nessun altro peer';
+}
+$('fopt').onsubmit = async ev => { ev.preventDefault();
+  const f = ev.target, o = {};
+  for (const k of numKeys) o[k] = parseInt(f.elements[k].value, 10);
+  o.robot_url = f.robot_url.value.trim();
+  o.web_probes = f.web_probes.value.split('\n').map(s => s.trim()).filter(Boolean);
+  o.telegram_cid = f.telegram_cid.value.trim();
+  o.telegram_token = f.telegram_token.value.trim();
+  try { const r = await api('POST', '/ui/api/options', o); $('optres').textContent = 'Salvato. Invio ai peer: ' + peerResults(r); await load(); fillOptions(true); }
+  catch (e) { alert(e.message); } };
+async function testAlert() {
+  try { await api('POST', '/ui/api/alert/test'); $('optres').textContent = 'Messaggio di test inviato.'; } catch (e) { alert(e.message); } }
+async function syncNow() {
+  $('optres').textContent = 'Sync in corso…';
+  try { const r = await api('POST', '/ui/api/sync'); $('optres').textContent = 'Sync completato: ' + peerResults(r); } catch (e) { alert(e.message); } }
 
 async function load() { try { S = await api('GET', '/ui/api/state'); render(); } catch (e) { $('conn').textContent = e.message; } }
 

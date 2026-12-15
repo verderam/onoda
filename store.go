@@ -16,6 +16,7 @@ var (
 	bMonitors = []byte("monitors")
 	bDowns    = []byte("downs")
 	bEvents   = []byte("events")
+	bOptions  = []byte("options")  // parametri di cluster, replicati
 	bSettings = []byte("settings") // locale, non replicato (credenziali UI, chiave di sessione)
 )
 
@@ -62,6 +63,7 @@ type Event struct {
 }
 
 type Dump struct {
+	Options  *Options  `json:"options,omitempty"`
 	Peers    []Peer    `json:"peers,omitempty"`
 	Monitors []Monitor `json:"monitors,omitempty"`
 	Downs    []Down    `json:"downs,omitempty"`
@@ -69,7 +71,7 @@ type Dump struct {
 }
 
 func (d Dump) empty() bool {
-	return len(d.Peers)+len(d.Monitors)+len(d.Downs)+len(d.Events) == 0
+	return d.Options == nil && len(d.Peers)+len(d.Monitors)+len(d.Downs)+len(d.Events) == 0
 }
 
 func downKey(monitorsID, peersID string, dt int64) string {
@@ -84,7 +86,7 @@ func openStore(path string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bPeers, bMonitors, bDowns, bEvents, bSettings} {
+		for _, b := range [][]byte{bPeers, bMonitors, bDowns, bEvents, bOptions, bSettings} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -174,6 +176,12 @@ func (s *Store) Monitors() []Monitor {
 	return out
 }
 
+func (s *Store) Options() (Options, bool) { return getOne[Options](s, bOptions, "cluster") }
+
+func (s *Store) PutOptions(o Options) error {
+	return s.db.Update(func(tx *bolt.Tx) error { return putJSON(tx, bOptions, "cluster", o) })
+}
+
 func (s *Store) Monitor(id string) (Monitor, bool) { return getOne[Monitor](s, bMonitors, id) }
 func (s *Store) Peer(id string) (Peer, bool)       { return getOne[Peer](s, bPeers, id) }
 
@@ -201,6 +209,12 @@ func (s *Store) Merge(d Dump) (bool, error) {
 		}
 		missing := func(bucket []byte, key string) bool { return tx.Bucket(bucket).Get([]byte(key)) == nil }
 
+		if o := d.Options; o != nil && newer(bOptions, "cluster", o.Updated) {
+			if err := putJSON(tx, bOptions, "cluster", o); err != nil {
+				return err
+			}
+			changed = true
+		}
 		for _, p := range d.Peers {
 			if p.PeersID != "" && newer(bPeers, p.PeersID, p.Updated) {
 				if err := putJSON(tx, bPeers, p.PeersID, p); err != nil {
@@ -240,7 +254,12 @@ func (s *Store) Merge(d Dump) (bool, error) {
 }
 
 func (s *Store) Dump() Dump {
+	var opt *Options
+	if o, ok := s.Options(); ok {
+		opt = &o
+	}
 	return Dump{
+		Options:  opt,
 		Peers:    s.AllPeers(),
 		Monitors: listAll[Monitor](s, bMonitors),
 		Downs:    listAll[Down](s, bDowns),

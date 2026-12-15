@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -36,10 +37,8 @@ type PeerView struct {
 }
 
 func newPeerClient(cfg *Config) *http.Client {
-	return &http.Client{
-		Timeout:   time.Duration(cfg.TimeoutS) * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}},
-	}
+	// timeout per richiesta impostato in peerCall (dipende dalle opzioni di cluster)
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}}}
 }
 
 func (a *App) localStatus() StatusResp {
@@ -62,7 +61,9 @@ func (a *App) peerCall(method, baseURL, path string, in, out any) error {
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, baseURL+path, body)
+	ctx, cancel := context.WithTimeout(context.Background(), a.optDur(a.opt().TimeoutS)+5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, body)
 	if err != nil {
 		return err
 	}
@@ -115,7 +116,7 @@ func (a *App) pullFrom(baseURL string) error {
 
 func (a *App) mergeRemote(d Dump) error {
 	// non reimportare dati già eliminati dalla retention
-	limit := nowMs() - int64(a.cfg.RetentionDays)*86400000
+	limit := nowMs() - int64(a.opt().RetentionDays)*86400000
 	downs, events := d.Downs[:0], d.Events[:0]
 	for _, x := range d.Downs {
 		if x.Dt >= limit {
@@ -130,6 +131,11 @@ func (a *App) mergeRemote(d Dump) error {
 	d.Downs, d.Events = downs, events
 	changed, err := a.db.Merge(d)
 	if changed {
+		if d.Options != nil {
+			if err := a.loadOptions(); err != nil {
+				a.log.Printf("ricarica opzioni: %v", err)
+			}
+		}
 		a.hub.notify()
 	}
 	return err
@@ -137,13 +143,9 @@ func (a *App) mergeRemote(d Dump) error {
 
 // clusterLoop: polling dello stato dei peer e sincronizzazione periodica del db.
 func (a *App) clusterLoop() {
-	interval := time.Duration(a.cfg.CheckIntervalS) * time.Second
-	syncEvery := time.Duration(a.cfg.SyncIntervalS) * time.Second
 	var lastSync time.Time
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for ; ; <-t.C {
-		doSync := time.Since(lastSync) >= syncEvery
+	for ; ; time.Sleep(a.optDur(a.opt().CheckIntervalS)) {
+		doSync := time.Since(lastSync) >= a.optDur(a.opt().SyncIntervalS)
 		if doSync {
 			lastSync = time.Now()
 		}
@@ -205,12 +207,13 @@ func (a *App) evaluate(monitorsID string) {
 		return
 	}
 	now := nowMs()
-	fresh := int64(a.cfg.CheckIntervalS) * 3000
+	o := a.opt()
+	fresh := int64(o.CheckIntervalS) * 3000
 	peers := a.db.Peers()
 
 	a.mu.Lock()
 	st := a.state(monitorsID)
-	if !st.Down || st.acting || now-st.LastAttempt < int64(a.cfg.RetryAfterS)*1000 {
+	if !st.Down || st.acting || now-st.LastAttempt < int64(o.RetryAfterS)*1000 {
 		a.mu.Unlock()
 		return
 	}

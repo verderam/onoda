@@ -1,7 +1,0 @@
-#!/bin/sh
-# Esempio di script di remind: copiarlo in /opt/onoda/actions/remind.sh e renderlo eseguibile.
-# onoda lo esegue ogni remind_interval_s sul nodo che ha effettuato lo switch, finché fail=true.
-# Variabili disponibili: ONODA_KIND ONODA_PEER ONODA_MONITOR_ID ONODA_MONITOR_NAME ONODA_URL
-#   ONODA_FAILOVER_IP ONODA_MASTER_IP ONODA_SLAVE_IP ONODA_FAIL ONODA_SWITCHED_BY
-logger -t onoda "REMIND: $ONODA_MONITOR_NAME ($ONODA_URL) in failover su $ONODA_SLAVE_IP da $ONODA_PEER"
-echo "remind inviato per $ONODA_MONITOR_NAME"

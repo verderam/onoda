@@ -10,6 +10,9 @@ import (
 	"os"
 )
 
+// Config: parametri locali del nodo (onoda.json). I parametri di cluster stanno
+// invece nella tabella options del db e vengono replicati (vedi options.go).
+
 type OAuthConfig struct {
 	ClientID      string   `json:"client_id"`
 	ClientSecret  string   `json:"client_secret"`
@@ -19,41 +22,18 @@ type OAuthConfig struct {
 }
 
 type Config struct {
-	APIListen     string `json:"api_listen"`    // API tra peer (pubblica)
-	UIListen      string `json:"ui_listen"`     // web UI (solo interna)
-	PublicURL     string `json:"public_url"`    // URL API con cui gli altri peer raggiungono questo nodo
-	ClusterToken  string `json:"cluster_token"` // segreto condiviso, identico su tutti i nodi
-	TLSCert       string `json:"tls_cert"`
-	TLSKey        string `json:"tls_key"`
-	TLSSkipVerify bool   `json:"tls_skip_verify"` // solo per certificati self-signed tra peer
-
-	CheckIntervalS  int      `json:"check_interval_s"`
-	TimeoutS        int      `json:"timeout_s"`
-	DownAfterS      int      `json:"down_after_s"`      // down continuativo prima di dichiarare il disservizio
-	RetryAfterS     int      `json:"retry_after_s"`     // attesa prima di ritentare un'azione fallita
-	RemindIntervalS int      `json:"remind_interval_s"` // intervallo dello script di remind
-	SyncIntervalS   int      `json:"sync_interval_s"`   // anti-entropy: pull periodico del db dai peer
-	RetentionDays   int      `json:"retention_days"`    // pulizia di downs/events
-	WebProbes       []string `json:"web_probes"`        // verifica della rete locale
-	RobotURL        string   `json:"robot_url"`
-
-	OAuth OAuthConfig `json:"oauth"`
+	APIListen     string      `json:"api_listen"`      // API tra peer (pubblica)
+	UIListen      string      `json:"ui_listen"`       // web UI (solo interna)
+	PublicURL     string      `json:"public_url"`      // URL API con cui gli altri peer raggiungono questo nodo
+	ClusterToken  string      `json:"cluster_token"`   // segreto condiviso, identico su tutti i nodi
+	TLSCert       string      `json:"tls_cert"`        // TLS per le API tra peer
+	TLSKey        string      `json:"tls_key"`         //
+	TLSSkipVerify bool        `json:"tls_skip_verify"` // solo per certificati self-signed tra peer
+	OAuth         OAuthConfig `json:"oauth"`           // opzionale, sostituisce il login locale
 }
 
 func defaultConfig() *Config {
-	return &Config{
-		APIListen:       ":65045",
-		UIListen:        "127.0.0.1:65046",
-		CheckIntervalS:  10,
-		TimeoutS:        5,
-		DownAfterS:      60,
-		RetryAfterS:     900,
-		RemindIntervalS: 3600,
-		SyncIntervalS:   60,
-		RetentionDays:   30,
-		WebProbes:       []string{"https://www.google.com", "https://www.cloudflare.com", "https://www.microsoft.com"},
-		RobotURL:        "https://robot-ws.your-server.de",
-	}
+	return &Config{APIListen: ":65045", UIListen: "127.0.0.1:65046"}
 }
 
 func randomHex(n int) string {
@@ -64,17 +44,18 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+func writeConfig(path string, cfg *Config) error {
+	out, _ := json.MarshalIndent(cfg, "", "  ")
+	return os.WriteFile(path, append(out, '\n'), 0o600)
+}
+
 // loadConfig legge la configurazione; se manca la crea con i valori di default.
 func loadConfig(path string) (*Config, bool, error) {
 	cfg := defaultConfig()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		cfg.ClusterToken = randomHex(32)
-		out, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := os.WriteFile(path, append(out, '\n'), 0o600); err != nil {
-			return nil, false, err
-		}
-		return cfg, true, nil
+		return cfg, true, writeConfig(path, cfg)
 	}
 	if err != nil {
 		return nil, false, err

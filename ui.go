@@ -28,14 +28,18 @@ type uiStateResp struct {
 	Monitors []uiMonitor `json:"monitors"`
 	Downs    []Down      `json:"downs"`
 	Events   []Event     `json:"events"`
+	Options  uiOptions   `json:"options"`
 }
 
 func (a *App) uiState() uiStateResp {
 	peers, mons := a.db.Peers(), a.db.Monitors()
+	o := a.opt()
+	uo := uiOptions{Options: o, HasToken: o.TelegramToken != ""}
+	uo.TelegramToken = "" // mai verso il browser
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := uiStateResp{SelfID: a.selfID, EgressIP: a.egressIP, Now: nowMs(),
-		Downs: a.db.RecentDowns(30), Events: a.db.RecentEvents(30)}
+		Downs: a.db.RecentDowns(30), Events: a.db.RecentEvents(30), Options: uo}
 	for _, p := range peers {
 		up := uiPeer{Peer: p, Self: p.PeersID == a.selfID}
 		if up.Self {
@@ -98,6 +102,9 @@ func (a *App) uiPutMonitor(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.MonitorsID == "" {
 		in.MonitorsID = randomHex(8)
+		if in.Remind == "" {
+			in.Remind = alertScriptName
+		}
 	} else if cur, ok := a.db.Monitor(in.MonitorsID); ok {
 		if in.RobotPass == "" {
 			in.RobotPass = cur.RobotPass // password non modificata
@@ -126,18 +133,30 @@ func (a *App) uiDeleteMonitor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
-func (a *App) uiResetMonitor(w http.ResponseWriter, r *http.Request) {
+// uiFailback: su conferma dalla UI, questo nodo riporta il failover IP sul master
+// e, se riesce, azzera fail. L'esito arriva come evento (via websocket).
+func (a *App) uiFailback(w http.ResponseWriter, r *http.Request) {
 	m, ok := a.db.Monitor(r.PathValue("id"))
-	if !ok {
+	if !ok || m.Deleted {
 		httpError(w, http.StatusNotFound, "monitor non trovato")
 		return
 	}
-	m.Fail, m.PeersID, m.Updated = false, "", nowMs()
-	if err := a.saveAndSync(Dump{Monitors: []Monitor{m}}); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+	if !m.Fail {
+		httpError(w, http.StatusBadRequest, "il monitor non è in fail")
 		return
 	}
-	writeJSON(w, map[string]bool{"ok": true})
+	a.mu.Lock()
+	st := a.state(m.MonitorsID)
+	busy := st.acting
+	st.acting = true
+	a.mu.Unlock()
+	if busy {
+		httpError(w, http.StatusConflict, "azione già in corso su questo monitor")
+		return
+	}
+	a.log.Printf("[%s] failback richiesto dalla UI", m.Name)
+	go a.runFailback(m)
+	writeJSON(w, map[string]string{"status": "failback avviato: l'esito comparirà negli eventi"})
 }
 
 func (a *App) uiPutPeer(w http.ResponseWriter, r *http.Request) {

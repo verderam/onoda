@@ -1,8 +1,0 @@
-/opt/onoda/logs/onoda.log {
-	weekly
-	rotate 8
-	compress
-	missingok
-	notifempty
-	copytruncate
-}

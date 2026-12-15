@@ -38,9 +38,7 @@ func (a *App) state(id string) *MonState {
 }
 
 func (a *App) monitorLoop() {
-	t := time.NewTicker(time.Duration(a.cfg.CheckIntervalS) * time.Second)
-	defer t.Stop()
-	for ; ; <-t.C {
+	for ; ; time.Sleep(a.optDur(a.opt().CheckIntervalS)) {
 		for _, m := range a.db.Monitors() {
 			a.mu.Lock()
 			st := a.state(m.MonitorsID)
@@ -77,7 +75,7 @@ func (a *App) httpCheck(rawURL, forceIP string) error {
 			return d.DialContext(ctx, network, net.JoinHostPort(forceIP, port))
 		}
 	}
-	c := &http.Client{Timeout: time.Duration(a.cfg.TimeoutS) * time.Second, Transport: tr}
+	c := &http.Client{Timeout: a.optDur(a.opt().TimeoutS), Transport: tr}
 	resp, err := c.Get(rawURL)
 	if err != nil {
 		return err
@@ -109,7 +107,7 @@ func (a *App) checkMonitor(m Monitor) {
 		st.FailSince = now
 		a.log.Printf("[%s] check fallito: %v", m.Name, err)
 	}
-	declare := !st.Down && now-st.FailSince >= int64(a.cfg.DownAfterS)*1000
+	declare := !st.Down && now-st.FailSince >= int64(a.opt().DownAfterS)*1000
 	a.mu.Unlock()
 
 	if declare {
@@ -139,7 +137,7 @@ func (a *App) checkMonitor(m Monitor) {
 
 // networkOK verifica la rete locale: true se risponde la maggioranza dei web_probes.
 func (a *App) networkOK() bool {
-	probes := a.cfg.WebProbes
+	probes := a.opt().WebProbes
 	if len(probes) == 0 {
 		return true
 	}
