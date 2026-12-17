@@ -7,6 +7,9 @@ confermato dalla maggioranza dei nodi raggiungibili.
 Un unico eseguibile Go (switch Hetzner, web UI, installazione del servizio inclusi), con una sola
 dipendenza esterna ([bbolt](https://github.com/etcd-io/bbolt)). Binario statico: identico su Alpine e Debian.
 
+Esiste anche una versione da riga di comando in bash, con configurazione su file di testo
+condivisa tramite etcd: vedi [`sh/`](sh/README.md).
+
 ## Binari precompilati
 
 GitHub Actions compila a ogni push binari statici `linux/amd64` e `linux/arm64` (tab **Actions** →
